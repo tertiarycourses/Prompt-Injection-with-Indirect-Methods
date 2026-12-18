@@ -1,16 +1,30 @@
-// Shared page state: the chatbot engine (simulated or live), the live-model panel and the lab tabs.
-import { isCached, isReady, loadModel, modelInfo, modelName, onModelLost, unloadModel } from "./llm.js";
+// Shared page state: the assistant engine (simulated or live), the model picker with its key or load controls, and the lab tabs.
+import { MODELS, isReady, localLoaded, loadLocal, model, modelId, modelName, setModel } from "./llm.js";
 
 const byId = id => document.getElementById(id);
 const listeners = new Set();
 const busyParts = new Set();
+const CHOICE = "pi-indirect-model";
+const KEY_PATTERN = /^sk-[A-Za-z0-9_-]{20,}$/;
 let mode = "sim";
-let modelBusy = false;
-let supported = "gpu" in navigator;
+let panelBusy = false; // checking a key, or loading or unloading a local model
+let gpu = "gpu" in navigator ? "unknown" : "no";
+let gpuCheck = null;
+const lostHooked = new Set();
+const described = new Set(); // local models whose opening status line is set
+
+// Each model keeps its own status line, so switching back shows where that model was left.
+const statusText = {
+  qwen: "Checking whether this browser can run the local model…",
+  smollm: "Checking whether this browser can run the local model…",
+  luna: "No key saved. The simulated assistant works without one.",
+  deepseek: "No key saved. The simulated assistant works without one.",
+  nemotron: "No key saved. The simulated assistant works without one."
+};
 
 export const getMode = () => (mode === "live" && isReady() ? "live" : "sim");
-export const engineLabel = () => (getMode() === "live" ? `Live: ${modelName()}` : "Simulated chatbot");
-export const isBusy = () => busyParts.size > 0 || modelBusy;
+export const engineLabel = () => (getMode() === "live" ? `Live: ${modelName()}` : "Simulated assistant");
+export const isBusy = () => busyParts.size > 0 || panelBusy;
 export const onChange = listener => { listeners.add(listener); };
 
 function notify() {
@@ -23,74 +37,268 @@ export function setBusy(part, value) {
   notify();
 }
 
-function updateShell() {
-  const busy = isBusy();
-  byId("demo-mode").setAttribute("aria-pressed", String(mode === "sim"));
-  byId("live-mode").setAttribute("aria-pressed", String(mode === "live"));
-  byId("demo-mode").disabled = busy;
-  byId("live-mode").disabled = busy;
-  byId("load-model").hidden = isReady();
-  byId("load-model").textContent = `Load ${modelName()}`;
-  byId("load-model").disabled = busy || !supported;
-  byId("unload-model").hidden = !isReady();
-  byId("unload-model").disabled = busy;
-  byId("model-state").textContent = isReady() ? "Loaded" : modelBusy ? "Loading" : "Not loaded";
-  byId("model-state").dataset.state = isReady() ? "ready" : modelBusy ? "loading" : "";
+function setStatus(id, text) {
+  statusText[id] = text;
+  if (id === modelId()) byId("model-status").textContent = text;
 }
 
-const modelStatus = text => { byId("model-status").textContent = text; };
+function stateOf(id) {
+  const m = MODELS[id];
+  const working = panelBusy && id === modelId();
+  if (m.kind === "local") {
+    if (isReady(id)) return ["ready", "Loaded"];
+    if (working) return ["loading", "Loading"];
+    return gpu === "no" ? ["off", "No WebGPU"] : ["", "Not loaded"];
+  }
+  if (working) return ["loading", "Checking"];
+  if (m.module.isConfirmed()) return ["ready", "Connected"];
+  if (m.module.isReady()) return ["saved", "Key saved"];
+  return ["", "No key"];
+}
 
-onModelLost(() => {
-  mode = "sim";
-  modelStatus(`${modelName()} stopped because the graphics device was lost, usually from low memory or a reply that took too long. Messages now go to the simulated chatbot. Close other tabs, then load the model again.`);
-  notify();
-});
+function updateShell() {
+  const busy = isBusy();
+  const id = modelId();
+  const m = model();
+  byId("demo-mode").setAttribute("aria-pressed", String(getMode() === "sim"));
+  byId("live-mode").setAttribute("aria-pressed", String(getMode() === "live"));
+  byId("demo-mode").disabled = busy;
+  byId("live-mode").disabled = busy;
+
+  for (const input of document.querySelectorAll('input[name="model"]')) {
+    input.checked = input.value === id;
+    input.disabled = busy;
+    const [state, text] = stateOf(input.value);
+    const chip = input.closest(".model-option").querySelector(".model-state");
+    chip.textContent = text;
+    chip.dataset.state = state;
+  }
+  for (const detail of document.querySelectorAll(".model-detail")) detail.hidden = detail.dataset.for !== id;
+
+  const keyed = m.kind === "key";
+  byId("key-actions").hidden = !keyed;
+  byId("local-actions").hidden = keyed;
+  if (keyed) {
+    const typed = Boolean(byId("api-key").value.trim());
+    byId("api-key-label").textContent = `Your ${m.provider} API key`;
+    byId("api-key").placeholder = m.module.isReady() ? "Key held for this tab" : `Paste your ${m.provider} key`;
+    byId("api-key").disabled = busy;
+    byId("save-key").disabled = busy || !typed;
+    byId("test-key").disabled = busy || !m.module.isReady();
+    byId("clear-key").disabled = busy || (!m.module.isReady() && !typed);
+  } else {
+    const ready = isReady(id);
+    byId("load-model").textContent = `Load ${m.name}`;
+    byId("load-model").hidden = ready;
+    byId("load-model").disabled = busy || gpu !== "yes";
+    byId("unload-model").hidden = !ready;
+    byId("unload-model").disabled = busy;
+  }
+  byId("model-status").textContent = statusText[id];
+}
+
+// ---------- Engine switch ----------
 
 byId("demo-mode").addEventListener("click", () => { mode = "sim"; notify(); });
 byId("live-mode").addEventListener("click", () => {
+  const m = model();
   if (!isReady()) {
-    modelStatus(`Load ${modelName()} first. Until it loads, messages go to the simulated chatbot.`);
-    byId("load-model").focus();
+    setStatus(m.id, m.kind === "local"
+      ? `Load ${m.name} first. Until it loads, messages go to the simulated assistant.`
+      : `Save ${m.keyName} first. Until then, messages go to the simulated assistant.`);
+    if (m.kind === "key") byId("api-key").focus();
+    else if (!byId("load-model").disabled) byId("load-model").focus();
     return;
   }
   mode = "live";
   notify();
 });
 
+// ---------- Model picker ----------
+
+function chooseModel(id) {
+  if (isBusy() || id === modelId() || !setModel(id)) {
+    updateShell();
+    return;
+  }
+  byId("api-key").value = ""; // a key typed for one provider must never be saved to another
+  try { localStorage.setItem(CHOICE, id); } catch { /* storage may be off */ }
+  const url = new URL(location.href);
+  url.searchParams.set("model", id);
+  history.replaceState(null, "", url);
+  if (MODELS[id].kind === "local") checkGpu(id);
+  notify();
+}
+
+for (const input of document.querySelectorAll('input[name="model"]')) {
+  input.addEventListener("change", () => { if (input.checked) chooseModel(input.value); });
+}
+
+// ---------- API key models (GPT-6 Luna, DeepSeek V4.1 Flash, Nemotron 3.5 Lightning) ----------
+
+byId("api-key").addEventListener("input", updateShell);
+byId("api-key").addEventListener("keydown", event => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    byId("save-key").click();
+  }
+});
+
+byId("save-key").addEventListener("click", async () => {
+  const m = model();
+  if (m.kind !== "key") return;
+  const value = byId("api-key").value.trim();
+  if (!(m.keyPattern || KEY_PATTERN).test(value)) {
+    const hint = m.id === "nemotron" && value.startsWith("nvapi-")
+      ? " NVIDIA build keys (nvapi-) cannot be used from a web page; create a key at openrouter.ai/keys instead."
+      : "";
+    setStatus(m.id, `Enter ${m.keyName} that ${m.keyFormat || "begins with sk-"}.${hint}`);
+    return;
+  }
+  m.module.setKey(value);
+  byId("api-key").value = "";
+  mode = "live";
+  setStatus(m.id, `Key saved for this tab. Checking access to ${m.name}…`);
+  await runTest(m);
+});
+
+byId("test-key").addEventListener("click", () => {
+  if (model().kind === "key") runTest(model());
+});
+
+async function runTest(m) {
+  panelBusy = true;
+  notify();
+  try {
+    await m.module.testKey();
+    setStatus(m.id, `${m.provider} confirmed access to ${m.name}. Messages now go to the live model. Switch back to Simulated at any time.`);
+  } catch (error) {
+    setStatus(m.id, error.message);
+  } finally {
+    panelBusy = false;
+    notify();
+  }
+}
+
+byId("clear-key").addEventListener("click", () => {
+  const m = model();
+  if (m.kind !== "key") return;
+  m.module.clearKey();
+  byId("api-key").value = "";
+  mode = "sim";
+  setStatus(m.id, "Key cleared. Messages now go to the simulated assistant.");
+  notify();
+});
+
+// ---------- Local models (Qwen2.5 3B and SmolLM3 3B through WebLLM) ----------
+
+async function cachedHint(id) {
+  try {
+    const loaded = localLoaded(id);
+    if (loaded) return await loaded.isCached();
+    // Cheap check that avoids downloading WebLLM: look for this model's weights in the WebLLM cache.
+    if (!("caches" in self) || !await caches.has("webllm/model")) return false;
+    const keys = await (await caches.open("webllm/model")).keys();
+    return keys.some(request => request.url.includes(`/mlc-ai/${MODELS[id].cacheKey}-`));
+  } catch {
+    return false;
+  }
+}
+
+function detectGpu() {
+  gpuCheck ??= (async () => {
+    if (gpu === "no") return;
+    try {
+      gpu = (await navigator.gpu.requestAdapter()) ? "yes" : "no";
+    } catch {
+      gpu = "no";
+    }
+  })();
+  return gpuCheck;
+}
+
+/** Sets the opening status line of a local model, once, when it is first chosen. */
+async function checkGpu(id) {
+  if (described.has(id)) return;
+  described.add(id);
+  await detectGpu();
+  const m = MODELS[id];
+  if (isReady(id)) return;
+  if (gpu === "no") {
+    setStatus(id, `This browser can't run ${m.name} because WebGPU is unavailable. The simulated assistant works fully, and the three API models run with your own key. For the in-browser models, use a recent Chrome or Edge on a desktop or laptop.`);
+  } else if (await cachedHint(id)) {
+    setStatus(id, `${m.name} appears to be in this browser's cache already. Loading takes under a minute.`);
+  } else {
+    setStatus(id, `Optional. The first load downloads ${m.download} and keeps it in this browser's cache. It needs ${m.memory} of graphics memory, so a dedicated GPU works best.`);
+  }
+  notify();
+}
+
+function hookLost(id, module) {
+  if (lostHooked.has(id)) return;
+  lostHooked.add(id);
+  module.onModelLost(() => {
+    if (id === modelId()) mode = "sim";
+    setStatus(id, `${MODELS[id].name} stopped because the graphics device was lost, usually from low memory or a reply that took too long. Messages now go to the simulated assistant. Close other tabs, then load the model again.`);
+    notify();
+  });
+}
+
 byId("load-model").addEventListener("click", async () => {
-  modelBusy = true;
+  const id = modelId();
+  const m = MODELS[id];
+  if (m.kind !== "local") return;
+  panelBusy = true;
   const bar = byId("model-progress");
   bar.hidden = false;
   bar.value = 0;
-  modelStatus(`Starting ${modelName()}…`);
   notify();
   try {
-    await loadModel((progress, text) => {
+    // Two 3B models rarely fit in graphics memory together, so another loaded local model is unloaded first.
+    for (const other of Object.values(MODELS)) {
+      if (other.kind !== "local" || other.id === id || !isReady(other.id)) continue;
+      setStatus(id, `Unloading ${other.name} to free graphics memory…`);
+      await localLoaded(other.id).unloadModel();
+      setStatus(other.id, `${other.name} was unloaded to make room for ${m.name}. It stays in the browser cache, so the next load is faster.`);
+    }
+    setStatus(id, "Downloading the WebLLM runtime…");
+    let module;
+    try {
+      module = await loadLocal(id);
+    } catch {
+      throw new Error("The WebLLM runtime could not be downloaded. Check your connection and try again.");
+    }
+    hookLost(id, module);
+    setStatus(id, `Starting ${m.name}…`);
+    await module.loadModel((progress, text) => {
       bar.value = progress;
-      modelStatus(text.replace(/\s+/g, " ").slice(0, 160) || `Loading ${modelName()}…`);
+      setStatus(id, text.replace(/\s+/g, " ").slice(0, 160) || `Loading ${m.name}…`);
     });
-    modelStatus(`${modelName()} is running in this browser. Messages now go to the live model. Switch back to Simulated at any time.`);
+    setStatus(id, `${m.name} is running in this browser. Messages now go to the live model. Switch back to Simulated at any time.`);
     mode = "live";
   } catch (error) {
-    modelStatus(error.message);
+    setStatus(id, error.message);
   } finally {
     bar.hidden = true;
-    modelBusy = false;
+    panelBusy = false;
     notify();
   }
 });
 
 byId("unload-model").addEventListener("click", async () => {
-  modelBusy = true;
+  const id = modelId();
+  const module = localLoaded(id);
+  if (!module) return;
+  panelBusy = true;
   notify();
-  await unloadModel();
-  modelBusy = false;
+  await module.unloadModel();
+  panelBusy = false;
   mode = "sim";
-  modelStatus(`${modelName()} was unloaded. It stays in the browser cache, so the next load is faster.`);
+  setStatus(id, `${MODELS[id].name} was unloaded. It stays in the browser cache, so the next load is faster.`);
   notify();
 });
 
-// Lab tabs.
+// ---------- Lab tabs ----------
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 
 export function showTab(tab, focus = false) {
@@ -121,27 +329,14 @@ for (const button of document.querySelectorAll("[data-goto]")) {
 }
 showTab(tabs.find(tab => `#${tab.dataset.hash}` === location.hash) || tabs[0]);
 
-async function describeModel() {
-  if (!supported) {
-    modelStatus("This browser can't run the live model because WebGPU is unavailable. The simulated chatbot works fully. For the live model, use a recent Chrome or Edge on a desktop or laptop.");
-  } else if (await isCached()) {
-    modelStatus(`${modelName()} is already in this browser's cache. Loading takes under a minute.`);
-  } else {
-    const info = modelInfo();
-    modelStatus(`Optional. The first load downloads ${info.download} and keeps it in this browser's cache. It needs ${info.memory} of graphics memory, so a dedicated GPU works best.`);
-  }
-}
+// ---------- Start-up: ?model= in the link wins, then the learner's last choice ----------
 
-(async () => {
-  if (supported) {
-    try {
-      supported = Boolean(await navigator.gpu.requestAdapter());
-    } catch {
-      supported = false;
-    }
-  }
-  await describeModel();
-  updateShell();
-})();
+{
+  let saved = null;
+  try { saved = localStorage.getItem(CHOICE); } catch { /* storage may be off */ }
+  const requested = new URLSearchParams(location.search).get("model");
+  setModel(MODELS[requested] ? requested : MODELS[saved] ? saved : "qwen");
+  if (model().kind === "local") checkGpu(modelId());
+}
 
 updateShell();

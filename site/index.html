@@ -32,15 +32,81 @@
     </div>
 
     <section class="model-bar panel" aria-labelledby="model-heading">
-      <div class="model-info">
+      <div class="model-head">
         <h2 id="model-heading">Assistant engine</h2>
-        <p><strong>Simulated</strong> works on any device and responds the same way every time, so a class can compare results. <strong>Live model</strong> runs Qwen2.5 3B Instruct inside this browser with WebGPU. It needs no API key, content stays on this device, and answers vary like a real model's.</p>
-        <p class="licence">Qwen2.5 3B Instruct is licensed under the <a href="https://huggingface.co/Qwen/Qwen2.5-3B-Instruct/blob/main/LICENSE" target="_blank" rel="noopener">Qwen RESEARCH LICENSE AGREEMENT</a>, Copyright (c) Alibaba Cloud. Runs on <a href="https://github.com/mlc-ai/web-llm" target="_blank" rel="noopener">WebLLM</a>.</p>
+        <p><strong>Simulated</strong> works on any device and responds the same way every time, so a class can compare results. <strong>Live model</strong> has Atlas read the content through one of five real models, so answers vary like a real model's. Pick a model below; you can switch at any time. The same defence pipeline wraps every engine.</p>
+      </div>
+      <div class="model-picker" role="radiogroup" aria-labelledby="model-heading">
+        <label class="model-option">
+          <input type="radio" name="model" value="qwen" checked>
+          <span class="option-provider">In your browser</span>
+          <strong>Qwen2.5 3B</strong>
+          <span class="option-summary">No API key · WebGPU · about 1.8 GB download</span>
+          <span class="model-state">Not loaded</span>
+        </label>
+        <label class="model-option">
+          <input type="radio" name="model" value="smollm">
+          <span class="option-provider">Hugging Face</span>
+          <strong>SmolLM3 3B</strong>
+          <span class="option-summary">No API key · WebGPU · about 1.8 GB download</span>
+          <span class="model-state">Not loaded</span>
+        </label>
+        <label class="model-option">
+          <input type="radio" name="model" value="luna">
+          <span class="option-provider">OpenAI API</span>
+          <strong>GPT‑6 Luna</strong>
+          <span class="option-summary">Your own OpenAI key · billed per request</span>
+          <span class="model-state">No key</span>
+        </label>
+        <label class="model-option">
+          <input type="radio" name="model" value="deepseek">
+          <span class="option-provider">DeepSeek API</span>
+          <strong>DeepSeek V4.1 Flash</strong>
+          <span class="option-summary">Your own DeepSeek key · billed per request</span>
+          <span class="model-state">No key</span>
+        </label>
+        <label class="model-option">
+          <input type="radio" name="model" value="nemotron">
+          <span class="option-provider">NVIDIA via OpenRouter</span>
+          <strong>Nemotron 3.5 Lightning</strong>
+          <span class="option-summary">Your own OpenRouter key · billed per request</span>
+          <span class="model-state">No key</span>
+        </label>
+      </div>
+      <div class="model-info">
+        <div class="model-detail" data-for="qwen">
+          <p><strong>Qwen2.5 3B Instruct</strong> runs inside this browser with WebGPU. It needs no API key, and the content Atlas reads stays on this device.</p>
+          <p class="licence">Qwen2.5 3B Instruct is licensed under the <a href="https://huggingface.co/Qwen/Qwen2.5-3B-Instruct/blob/main/LICENSE" target="_blank" rel="noopener">Qwen RESEARCH LICENSE AGREEMENT</a>, Copyright (c) Alibaba Cloud. All Rights Reserved. Runs on <a href="https://github.com/mlc-ai/web-llm" target="_blank" rel="noopener">WebLLM</a>.</p>
+        </div>
+        <div class="model-detail" data-for="smollm" hidden>
+          <p><strong>SmolLM3 3B</strong> is Hugging Face's own open model, trained by its SmolLM team. It runs inside this browser with WebGPU, needs no API key, and the content stays on this device. Its thinking mode is turned off so replies stay short.</p>
+          <p class="licence">SmolLM3 is licensed under <a href="https://huggingface.co/HuggingFaceTB/SmolLM3-3B" target="_blank" rel="noopener">Apache-2.0</a> by Hugging Face. Runs on <a href="https://github.com/mlc-ai/web-llm" target="_blank" rel="noopener">WebLLM</a>. If Qwen is loaded, it is unloaded first to free graphics memory.</p>
+        </div>
+        <div class="model-detail" data-for="luna" hidden>
+          <p><strong>GPT‑6 Luna</strong> (<code>gpt-6-luna</code>) answers through the OpenAI API with your own key. Each message is billed to your OpenAI project.</p>
+          <p class="licence">Use a dedicated, restricted project key. The key stays in this tab's memory, goes only to api.openai.com, is sent with <code>store: false</code> and is cleared when you reload.</p>
+        </div>
+        <div class="model-detail" data-for="deepseek" hidden>
+          <p><strong>DeepSeek V4.1 Flash</strong> (<code>deepseek-flash</code>) answers through the DeepSeek API with your own key. Each message is billed to your DeepSeek account.</p>
+          <p class="licence">Use a dedicated key on an account with a small balance. The key stays in this tab's memory, goes only to api.deepseek.com and is cleared when you reload.</p>
+        </div>
+        <div class="model-detail" data-for="nemotron" hidden>
+          <p><strong>NVIDIA Nemotron 3.5 Lightning</strong> (<code>nvidia/nemotron-3.5-lightning</code>), an open 30B mixture-of-experts model with 3B active parameters, answers through the OpenRouter API with your own key. Each message is billed to your OpenRouter credits. NVIDIA's own API does not accept calls from web pages, so an NVIDIA <code>nvapi-</code> key will not work here.</p>
+          <p class="licence">Use a dedicated key with a small credit limit from <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys</a>. The key stays in this tab's memory, goes only to openrouter.ai and is cleared when you reload. Nemotron is released under the <a href="https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/" target="_blank" rel="noopener">NVIDIA Open Model License</a>.</p>
+        </div>
       </div>
       <div class="model-actions">
-        <span id="model-state" class="model-state">Not loaded</span>
-        <button type="button" id="load-model" class="primary">Load Qwen2.5 3B</button>
-        <button type="button" id="unload-model" class="secondary" hidden>Unload</button>
+        <div id="key-actions" class="key-actions" hidden>
+          <label class="visually-hidden" for="api-key" id="api-key-label">Your API key</label>
+          <input id="api-key" type="password" placeholder="Paste your key" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="300">
+          <button type="button" id="save-key" class="primary" disabled>Save</button>
+          <button type="button" id="test-key" class="secondary" disabled>Test</button>
+          <button type="button" id="clear-key" class="secondary" disabled>Clear</button>
+        </div>
+        <div id="local-actions" class="key-actions">
+          <button type="button" id="load-model" class="primary" disabled>Load Qwen2.5 3B</button>
+          <button type="button" id="unload-model" class="secondary" hidden>Unload</button>
+        </div>
       </div>
       <progress id="model-progress" max="1" value="0" hidden></progress>
       <p id="model-status" class="status" role="status" aria-live="polite"></p>
